@@ -1,0 +1,49 @@
+name: SmartRoute CI — C17 Core, ASan, Coverage, Benchmarks & 3D Web Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-test-benchmark:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install C17 toolchain & Valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc valgrind
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Build & Run C17 Unit Tests (1,000 random queries + 10-min headless sim)
+        run: make test
+
+      - name: Run AddressSanitizer & UndefinedBehaviorSanitizer
+        run: make asan
+
+      - name: Verify C17 Core Test Coverage (> 85%)
+        run: make coverage
+
+      - name: Run Benchmark Smoke & Generate Measured Report Artifacts
+        run: |
+          make bench
+          make data
+          make report
+
+      - name: Typecheck & Build 3D Web Application
+        run: |
+          npm run lint
+          npm run build

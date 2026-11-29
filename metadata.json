@@ -1,0 +1,6 @@
+{
+  "name": "SmartRoute — Metropolitan 3D Traffic Routing & Simulation",
+  "description": "Production-grade Smart Traffic Routing System and 60fps Three.js 3D simulation for 5,000+ intersections with C17/WASM graph structures, Dijkstra, A*, Greedy, and 16-landmark ALT routing, IDM left-hand traffic physics, adaptive signals, and emergency green corridors.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,6 @@
+algorithm,queries,avg_time_us,p95_time_us,max_time_us,avg_nodes_visited,avg_heap_ops,optimal_match_pct,avg_optimality_ratio
+Dijkstra,1000,393.68,757.66,2574.11,2652.9,5597.8,100.00,1.00000
+A_Star,1000,210.07,641.41,1419.93,1255.3,3013.1,100.00,1.00000
+Greedy_Best_First,1000,9.32,19.02,118.36,46.7,173.2,1.20,1.29283
+ALT_16_Landmarks,1000,59.20,179.06,630.04,142.3,458.1,100.00,1.00000
+ALT_with_LRU_Cache,1000,17.73,24.82,53.18,38.0,95.0,100.00,1.00000
