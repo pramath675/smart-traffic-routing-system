@@ -42,7 +42,14 @@ import type {
   WeatherMode,
 } from '../types/smartroute';
 
-export type DrawerTabId = 'NONE' | 'LIVE_TELEMETRY' | 'ALGO_DIFF' | 'LIST_VS_MATRIX' | 'SIGNAL_AB' | 'BENCHMARKS';
+export type DrawerTabId =
+  | 'NONE'
+  | 'LIVE_TELEMETRY'
+  | 'ALGO_DIFF'
+  | 'LIST_VS_MATRIX'
+  | 'SIGNAL_AB'
+  | 'BENCHMARKS'
+  | 'C_DSA_CODE';
 
 interface BottomControlDockProps {
   activeTab: DrawerTabId;
@@ -855,6 +862,120 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* TAB 6: C17 DSA PROJECT SOURCE CODE & REQUIREMENT MAPPING */}
+              {activeTab === 'C_DSA_CODE' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-3">
+                    <div>
+                      <h2
+                        className="text-base font-semibold text-white"
+                        style={{ fontFamily: "'Outfit', sans-serif" }}
+                      >
+                        06. C17 Data Structures & Algorithms (DSA) Core Implementation (/core/src/*.c)
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        Complete C language implementation of Adjacency List, Adjacency Matrix, Dynamic Graph Ops,
+                        FIFO Queue, Binary Min-Heap, LRU Route Cache, and Shortest-Path Routing
+                      </p>
+                    </div>
+                    <div className="text-xs font-mono text-cyan-400">
+                      Files: /core/include/smartroute.h · /core/src/graph.c · /core/src/queues_cache.c · /core/src/routing.c
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                    <div className="p-3 bg-slate-900/95 border border-slate-800 rounded-lg space-y-2">
+                      <div className="font-semibold text-cyan-400">
+                        1. Graph Structures: Adjacency List vs. Matrix (/core/include/smartroute.h)
+                      </div>
+                      <pre className="p-2.5 bg-slate-950 border border-slate-800 rounded text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+{`/* Singly Linked List Road Edge Node — O(V + E) Space */
+typedef struct EdgeNode {
+    int32_t id, target, lanes;
+    double base_weight, live_weight, length_m;
+    bool closed;
+    struct EdgeNode* next;
+} EdgeNode;
+
+typedef struct GraphList {
+    IntersectionNode* nodes; /* Array of V linked-list heads */
+    int32_t num_nodes, num_edges;
+    LRUCache* attached_cache;
+} GraphList;
+
+/* Contiguous Row-Major Adjacency Matrix — O(V^2) Space */
+typedef struct GraphMatrix {
+    int32_t num_nodes, capacity, num_edges;
+    float* weights; /* weights[src * capacity + dst] */
+} GraphMatrix;`}
+                      </pre>
+                    </div>
+
+                    <div className="p-3 bg-slate-900/95 border border-slate-800 rounded-lg space-y-2">
+                      <div className="font-semibold text-emerald-400">
+                        2. Dynamic Road Insert, Delete & BFS Traversal (/core/src/graph.c)
+                      </div>
+                      <pre className="p-2.5 bg-slate-950 border border-slate-800 rounded text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+{`int32_t graph_list_insert_road(GraphList* g, int32_t u, int32_t v,
+                               double len, double spd, int32_t lanes) {
+    EdgeNode* e = (EdgeNode*)malloc(sizeof(EdgeNode));
+    e->target = v;
+    e->base_weight = e->live_weight = len / spd;
+    e->next = g->nodes[u].head; /* O(1) Linked-List Head Insert */
+    g->nodes[u].head = e;
+    g->num_edges++;
+    if (g->attached_cache) lru_cache_flush(g->attached_cache);
+    return e->id;
+}
+
+/* BFS Reachability Traversal: O(V + E) on List vs O(V^2) on Matrix */
+int32_t graph_list_bfs(const GraphList* g, int32_t start, int32_t* order);`}
+                      </pre>
+                    </div>
+
+                    <div className="p-3 bg-slate-900/95 border border-slate-800 rounded-lg space-y-2">
+                      <div className="font-semibold text-amber-400">
+                        3. FIFO Queue, Binary Min-Heap & LRU Route Cache (/core/src/queues_cache.c)
+                      </div>
+                      <pre className="p-2.5 bg-slate-950 border border-slate-800 rounded text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+{`/* Normal Traffic Requests: FIFO Singly Linked List Queue — O(1) */
+bool normal_queue_enqueue(NormalRequestQueue* q, RouteRequest req);
+bool normal_queue_dequeue(NormalRequestQueue* q, RouteRequest* out);
+
+/* Emergency Ambulance Pre-emption: Binary Min-Heap — O(log N) */
+bool emergency_heap_push(EmergencyMinHeap* h, RouteRequest req);
+bool emergency_heap_pop(EmergencyMinHeap* h, RouteRequest* out);
+
+/* Frequently Requested Routes: Hash Table + Doubly Linked List — O(1) */
+bool lru_cache_get(LRUCache* c, int32_t src, int32_t dst, double* cost);`}
+                      </pre>
+                    </div>
+
+                    <div className="p-3 bg-slate-900/95 border border-slate-800 rounded-lg space-y-2">
+                      <div className="font-semibold text-rose-400">
+                        4. Shortest-Path Routing (Dijkstra, A*, ALT) (/core/src/routing.c)
+                      </div>
+                      <pre className="p-2.5 bg-slate-950 border border-slate-800 rounded text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+{`while (!search_heap_is_empty(ws->heap)) {
+    int32_t u; double f_u;
+    search_heap_pop(ws->heap, &u, &f_u); /* O(log V) Min-Heap extract */
+    if (u == dst) break;
+    for (EdgeNode* e = g->nodes[u].head; e != NULL; e = e->next) {
+        if (e->closed) continue;
+        double ng = ws->g_score[u] + e->live_weight;
+        if (ng < ws->g_score[e->target]) {
+            ws->g_score[e->target] = ng;
+            double h = alt_triangle_heuristic(alt, g, e->target, dst);
+            search_heap_push_or_decrease(ws->heap, e->target, ng + h);
+        }
+    }
+}`}
+                      </pre>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1003,7 +1124,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                 { id: 'ALGO_DIFF' as const, label: '4-Algo Diff', icon: GitBranch },
                 { id: 'LIST_VS_MATRIX' as const, label: 'List vs Matrix', icon: Layers },
                 { id: 'SIGNAL_AB' as const, label: 'Signal A/B', icon: FastForward },
-                { id: 'BENCHMARKS' as const, label: 'Report', icon: Cpu },
+                { id: 'C_DSA_CODE' as const, label: 'C17 DSA Code', icon: Cpu },
               ].map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeTab === tab.id;

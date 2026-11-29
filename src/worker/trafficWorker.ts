@@ -1129,7 +1129,7 @@ export class SmartRouteEngine {
       else if (roll >= 0.93) vtype = 3;
 
       const veh = this.createVehicleObject(i, vtype);
-      this.assignRandomTrip(veh);
+      this.assignRandomTrip(veh, i);
       this.vehicles.push(veh);
     }
   }
@@ -1140,8 +1140,8 @@ export class SmartRouteEngine {
     let desiredSpeedMps = 13.9 * factor;
     let maxAccelMps2 = 2.2;
     let comfDecelMps2 = 3.0;
-    let minGapM = 2.0;
-    let timeHeadwayS = 1.2;
+    let minGapM = 2.2;
+    let timeHeadwayS = 1.25;
 
     if (type === 1) {
       lengthM = 4.9;
@@ -1149,14 +1149,14 @@ export class SmartRouteEngine {
       maxAccelMps2 = 2.0;
       comfDecelMps2 = 2.8;
     } else if (type === 2) {
-      lengthM = 11.5;
+      lengthM = 11.0;
       desiredSpeedMps = 10.0 * factor;
       maxAccelMps2 = 1.2;
       comfDecelMps2 = 2.2;
-      minGapM = 2.8;
+      minGapM = 3.0;
       timeHeadwayS = 1.5;
     } else if (type === 3) {
-      lengthM = 13.5;
+      lengthM = 12.0;
       desiredSpeedMps = 9.2 * factor;
       maxAccelMps2 = 1.0;
       comfDecelMps2 = 2.0;
@@ -1167,8 +1167,8 @@ export class SmartRouteEngine {
       desiredSpeedMps = 19.5;
       maxAccelMps2 = 3.5;
       comfDecelMps2 = 3.8;
-      minGapM = 1.8;
-      timeHeadwayS = 0.85;
+      minGapM = 2.0;
+      timeHeadwayS = 0.9;
     }
 
     return {
@@ -1206,41 +1206,125 @@ export class SmartRouteEngine {
     return null;
   }
 
-  private assignRandomTrip(veh: WorkerVehicle): void {
+  /**
+   * Appends a new non-U-turn shortest-path leg starting from the current end of `veh.path`
+   * so vehicles drive continuously through the city and NEVER vanish or teleport!
+   */
+  private extendVehicleRoute(veh: WorkerVehicle): boolean {
     const V = this.nodes.length;
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const src = Math.floor(this.rand() * V);
-      const dst = Math.floor(this.rand() * V);
-      if (src === dst || !this.nodes[src]?.active || !this.nodes[dst]?.active) continue;
+    if (veh.path.length < 2) return false;
 
-      // Use real 16-Landmark ALT shortest-path routing for vehicle trips (no U-turn random walks!)
-      const route = this.computeRoute('ALT', src, dst, true);
-      if (route.found && route.path.length >= 2) {
-        const firstEdge = this.findDirectedEdge(route.path[0], route.path[1]);
-        if (firstEdge) {
-          veh.path = route.path;
-          veh.pathIndex = 0;
-          veh.currentEdge = firstEdge;
-          veh.laneIndex = Math.floor(this.rand() * firstEdge.lanes);
-          // Spawn inside the valid stop-line range without overlapping intersection box
-          const maxSpawnM = Math.max(4, (firstEdge.lengthM - 16) * 0.45);
-          veh.posOnEdgeM = 4 + this.rand() * maxSpawnM;
-          veh.speedMps = firstEdge.speedLimitMps * 0.5;
-          veh.waitTimeS = 0;
-          veh.active = true;
+    // Trim already-completed prefix of path so array stays compact
+    if (veh.pathIndex > 0) {
+      veh.path = veh.path.slice(veh.pathIndex);
+      veh.pathIndex = 0;
+    }
 
-          this.normalQueue.enqueue({
-            requestId: veh.id,
-            src: route.path[0],
-            dst: route.path[route.path.length - 1],
-            priority: 0,
-            timestampMs: this.simTimeS * 1000,
-            vehicleType: veh.type,
-          });
-          return;
+    const tailNode = veh.path[veh.path.length - 1];
+    const prevNode = veh.path.length >= 2 ? veh.path[veh.path.length - 2] : -1;
+
+    // Collect valid outgoing forward/turning neighbors at tailNode (excluding immediate 180-deg U-turn back to prevNode)
+    const candidates: number[] = [];
+    let fallbackNeighbor = -1;
+    let curr = this.nodes[tailNode]?.head || null;
+    while (curr) {
+      if (!curr.closed && this.nodes[curr.target]?.active) {
+        if (curr.target !== prevNode) {
+          candidates.push(curr.target);
+        } else {
+          fallbackNeighbor = curr.target;
         }
       }
+      curr = curr.next;
     }
+
+    const nextHop =
+      candidates.length > 0
+        ? candidates[Math.floor(this.rand() * candidates.length)]
+        : fallbackNeighbor;
+    if (nextHop === -1) return false;
+
+    // Route from nextHop to a distant random destination using 16-Landmark ALT
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const dst = Math.floor(this.rand() * V);
+      if (dst === tailNode || dst === nextHop || !this.nodes[dst]?.active) continue;
+      const route = this.computeRoute('ALT', nextHop, dst, true);
+      if (route.found && route.path.length >= 3) {
+        // Avoid immediate backtracking if route.path[1] goes back to tailNode
+        if (route.path[1] === tailNode && candidates.length > 1) continue;
+        for (let k = 0; k < route.path.length; k++) {
+          veh.path.push(route.path[k]);
+        }
+        this.normalQueue.enqueue({
+          requestId: veh.id,
+          src: tailNode,
+          dst,
+          priority: 0,
+          timestampMs: this.simTimeS * 1000,
+          vehicleType: veh.type,
+        });
+        return true;
+      }
+    }
+
+    // Fallback: at least append nextHop so vehicle keeps moving smoothly
+    veh.path.push(nextHop);
+    return true;
+  }
+
+  /**
+   * Places a vehicle on a conflict-free road/lane slot at startup and builds a multi-block continuous route.
+   */
+  private assignRandomTrip(veh: WorkerVehicle, spawnSlotIndex?: number): void {
+    const E = this.edgesById.length;
+    if (E === 0) {
+      veh.active = false;
+      return;
+    }
+
+    const slot = spawnSlotIndex !== undefined ? spawnSlotIndex : veh.id;
+    // Spread vehicles deterministically across different directed edges & lanes so they never spawn on top of each other
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const edgeIdx = (slot * 13 + attempt * 7) % E;
+      const firstEdge = this.edgesById[edgeIdx];
+      if (!firstEdge || firstEdge.closed || firstEdge.lengthM < 32) continue;
+
+      const lane = ((slot >> 1) + attempt) % firstEdge.lanes;
+      // Compute how many active vehicles are already on this (firstEdge, lane)
+      let sameLaneCount = 0;
+      let earliestPosM = firstEdge.lengthM - 14.0;
+      for (let k = 0; k < this.vehicles.length; k++) {
+        const other = this.vehicles[k];
+        if (other && other.active && other.currentEdge?.id === firstEdge.id && other.laneIndex === lane) {
+          sameLaneCount++;
+          if (other.posOnEdgeM < earliestPosM) {
+            earliestPosM = other.posOnEdgeM;
+          }
+        }
+      }
+
+      // Only spawn on this lane if there is at least 16m of clear roadway behind the last vehicle
+      const candidatePosM = sameLaneCount === 0
+        ? Math.min(firstEdge.lengthM - 16.0, 14.0 + (slot % 3) * 14.0)
+        : earliestPosM - 16.5;
+
+      if (candidatePosM < 11.5) continue;
+
+      veh.path = [firstEdge.src, firstEdge.target];
+      veh.pathIndex = 0;
+      veh.currentEdge = firstEdge;
+      veh.laneIndex = lane;
+      veh.posOnEdgeM = candidatePosM;
+      veh.speedMps = firstEdge.speedLimitMps * 0.45;
+      veh.waitTimeS = 0;
+      veh.active = true;
+
+      // Immediately extend route with a full multi-block shortest path from firstEdge.target
+      this.extendVehicleRoute(veh);
+      this.extendVehicleRoute(veh);
+      return;
+    }
+
     veh.active = false;
   }
 
@@ -1254,7 +1338,7 @@ export class SmartRouteEngine {
       else if (roll >= 0.85 && roll < 0.93) vtype = 2;
       else if (roll >= 0.93) vtype = 3;
       const veh = this.createVehicleObject(id, vtype);
-      this.assignRandomTrip(veh);
+      this.assignRandomTrip(veh, id);
       this.vehicles.push(veh);
     }
     for (let i = 0; i < this.vehicles.length; i++) {
@@ -1262,7 +1346,7 @@ export class SmartRouteEngine {
       if (i >= newCount) {
         this.vehicles[i].active = false;
       } else if (!this.vehicles[i].active) {
-        this.assignRandomTrip(this.vehicles[i]);
+        this.assignRandomTrip(this.vehicles[i], i);
       }
     }
   }
@@ -1284,13 +1368,14 @@ export class SmartRouteEngine {
 
     const id = this.vehicles.length;
     const ev = this.createVehicleObject(id, 4);
-    ev.path = route.path;
+    ev.path = [...route.path];
     ev.pathIndex = 0;
     ev.currentEdge = firstEdge;
     ev.laneIndex = 0;
-    ev.posOnEdgeM = 4.0;
-    ev.speedMps = 14.0;
+    ev.posOnEdgeM = 11.5;
+    ev.speedMps = 12.0;
     ev.active = true;
+    this.extendVehicleRoute(ev);
     this.vehicles.push(ev);
 
     this.emergencyHeap.push({
@@ -1319,26 +1404,16 @@ export class SmartRouteEngine {
   private rerouteVehiclesAvoiding(closedSrc: number, closedDst: number): void {
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
-      if (!v.active) continue;
-      for (let k = v.pathIndex; k + 1 < v.path.length; k++) {
+      if (!v.active || !v.currentEdge) continue;
+      for (let k = v.pathIndex + 1; k + 1 < v.path.length; k++) {
         if (
           (v.path[k] === closedSrc && v.path[k + 1] === closedDst) ||
           (v.path[k] === closedDst && v.path[k + 1] === closedSrc)
         ) {
-          const currNode = v.path[v.pathIndex];
-          const finalDst = v.path[v.path.length - 1];
-          const rerouted = this.computeRoute('ALT', currNode, finalDst, true);
-          if (rerouted.found && rerouted.path.length >= 2) {
-            const nextEdge = this.findDirectedEdge(rerouted.path[0], rerouted.path[1]);
-            if (nextEdge) {
-              v.path = rerouted.path;
-              v.pathIndex = 0;
-              v.currentEdge = nextEdge;
-              v.posOnEdgeM = 4.0;
-            }
-          } else {
-            this.assignRandomTrip(v);
-          }
+          // Keep current edge so the vehicle never teleports; truncate future path at v.currentEdge.target and re-extend!
+          v.path = [v.currentEdge.src, v.currentEdge.target];
+          v.pathIndex = 0;
+          this.extendVehicleRoute(v);
           break;
         }
       }
@@ -1346,7 +1421,7 @@ export class SmartRouteEngine {
   }
 
   public stepSimulation(dtS: number): void {
-    const dt = Math.min(0.2, Math.max(0.01, dtS));
+    const dt = Math.min(0.12, Math.max(0.01, dtS));
     const V = this.nodes.length;
     const E = this.edgesById.length;
     const STOP_LINE_SETBACK_M = 11.0; // Stop line sits 11m before intersection center (behind zebra crossing)
@@ -1369,10 +1444,19 @@ export class SmartRouteEngine {
     const edgeHead = new Int32Array(E).fill(-1);
     const vehNext = new Int32Array(this.vehicles.length).fill(-1);
     const edgeVehCount = new Int32Array(E);
+    // Track if an intersection turn box currently has a vehicle inside it (posOnEdgeM > stopLinePosM)
+    // and which incoming node uNode currently owns the intersection box
+    const nodeBoxOwnerSrc = new Int32Array(V).fill(-1);
 
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v.active || !v.currentEdge) continue;
+
+      // Ensure every vehicle ALWAYS has at least 2 downstream edges ahead so it never vanishes or runs out of path
+      if (v.pathIndex + 3 >= v.path.length) {
+        this.extendVehicleRoute(v);
+      }
+
       const eid = v.currentEdge.id;
       vehNext[i] = edgeHead[eid];
       edgeHead[eid] = i;
@@ -1385,6 +1469,10 @@ export class SmartRouteEngine {
       const grp = dz >= dx ? 0 : 1;
 
       const stopLinePosM = Math.max(8.0, v.currentEdge.lengthM - STOP_LINE_SETBACK_M);
+      if (v.posOnEdgeM > stopLinePosM + 0.1) {
+        nodeBoxOwnerSrc[vNode] = uNode;
+      }
+
       const distToStop = stopLinePosM - v.posOnEdgeM;
       if (distToStop >= -1.0 && (v.speedMps < 2.5 || distToStop < 36)) {
         if (grp === 0) this.signals[vNode].queue0++;
@@ -1475,23 +1563,31 @@ export class SmartRouteEngine {
       }
     }
 
-    // Update vehicle IDM kinematics with strict stop-line setback & bumper-to-bumper spacing
+    // Update vehicle IDM kinematics with cross-edge leader tracking & intersection box conflict lock
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v.active || !v.currentEdge) continue;
       const edge = v.currentEdge;
       const uNode = edge.src;
       const vNode = edge.target;
+      const stopLinePosM = Math.max(8.0, edge.lengthM - STOP_LINE_SETBACK_M);
 
       let bestGapM = 1e9;
       let leaderSpeedMps = v.desiredSpeedMps;
+
+      // 1. Check same-edge leaders in the same lane (with deterministic ID tie-breaker so identical positions never pass through)
       let scan = edgeHead[edge.id];
       while (scan !== -1) {
         if (scan !== i) {
           const other = this.vehicles[scan];
-          if (other.laneIndex === v.laneIndex && other.posOnEdgeM > v.posOnEdgeM) {
-            // Bumper-to-bumper net gap taking both leader length and follower front hood into account
-            const gap = other.posOnEdgeM - (other.lengthM * 0.65 + v.lengthM * 0.65 + 1.8) - v.posOnEdgeM;
+          const sameLane = other.laneIndex === v.laneIndex;
+          // Also treat a vehicle turning inside the intersection box ahead as a leader if both merge into a single-lane edge
+          const aheadOnEdge =
+            other.posOnEdgeM > v.posOnEdgeM + 0.001 ||
+            (Math.abs(other.posOnEdgeM - v.posOnEdgeM) <= 0.001 && other.id < v.id);
+          if (sameLane && aheadOnEdge) {
+            const minBumperDist = (other.lengthM + v.lengthM) * 0.62 + 2.6;
+            const gap = other.posOnEdgeM - v.posOnEdgeM - minBumperDist;
             if (gap < bestGapM) {
               bestGapM = gap;
               leaderSpeedMps = other.speedMps;
@@ -1501,57 +1597,80 @@ export class SmartRouteEngine {
         scan = vehNext[scan];
       }
 
+      // 2. Check cross-edge leaders on nextEdge so followers never rear-end a leader that just exited the intersection!
+      let nextEdge: LinkedEdgeNode | null = null;
+      let targetNextLane = 0;
+      if (v.pathIndex + 2 < v.path.length) {
+        const wNode = v.path[v.pathIndex + 2];
+        nextEdge = this.findDirectedEdge(vNode, wNode);
+        if (nextEdge) {
+          targetNextLane = v.laneIndex % nextEdge.lanes;
+          let scanNext = edgeHead[nextEdge.id];
+          while (scanNext !== -1) {
+            const otherNext = this.vehicles[scanNext];
+            if (otherNext.laneIndex === targetNextLane) {
+              // Continuous distance along trajectory across the intersection boundary
+              const distAlongTrajectory =
+                (edge.lengthM - v.posOnEdgeM) + (otherNext.posOnEdgeM - STOP_LINE_SETBACK_M);
+              const minBumperDist = (otherNext.lengthM + v.lengthM) * 0.62 + 2.8;
+              const gap = distAlongTrajectory - minBumperDist;
+              if (gap < bestGapM) {
+                bestGapM = gap;
+                leaderSpeedMps = otherNext.speedMps;
+              }
+            }
+            scanNext = vehNext[scanNext];
+          }
+        }
+      }
+
       const dx = Math.abs(this.nodes[vNode].x - this.nodes[uNode].x);
       const dz = Math.abs(this.nodes[vNode].z - this.nodes[uNode].z);
       const grp = dz >= dx ? 0 : 1;
       const sig = this.signals[vNode];
       const lamp = grp === 0 ? sig.lamp0 : sig.lamp1;
 
-      const stopLinePosM = Math.max(8.0, edge.lengthM - STOP_LINE_SETBACK_M);
       const distToStopLine = stopLinePosM - v.posOnEdgeM;
 
-      // Only vehicles that haven't crossed the stop line yet must stop at a Red/Yellow signal;
-      // vehicles already past the stop line (inside the intersection turn box) clear the junction!
-      let mustStopAtLine = distToStopLine >= -0.4 && (lamp === 2 || lamp === 1 || sig.inAllRed);
+      // 3. Stop-line rules: Red/Yellow signal OR another approach currently occupying vNode's intersection box
+      let mustStopAtLine =
+        distToStopLine >= -0.25 &&
+        (lamp === 2 ||
+          lamp === 1 ||
+          sig.inAllRed ||
+          (nodeBoxOwnerSrc[vNode] !== -1 && nodeBoxOwnerSrc[vNode] !== uNode));
 
-      // Queue spillback & Right-Turn (crossing turn in LHT) yielding to oncoming traffic
+      // 4. Queue spillback & Right-Turn (crossing turn in LHT) yielding to oncoming traffic
       v.yieldingTurn = false;
-      if (!mustStopAtLine && distToStopLine >= -0.4 && distToStopLine < 14.0 && v.pathIndex + 2 < v.path.length) {
-        const wNode = v.path[v.pathIndex + 2];
-        const nextEdge = this.findDirectedEdge(vNode, wNode);
-        if (nextEdge) {
-          const maxCap = Math.max(2, ((nextEdge.lengthM - 20) / 9.5) * nextEdge.lanes);
-          if (edgeVehCount[nextEdge.id] >= maxCap) {
-            mustStopAtLine = true;
-          } else {
-            // Check if this is a right turn (crossing oncoming LHT stream)
-            const nA = this.nodes[uNode];
-            const nB = this.nodes[vNode];
-            const nC = this.nodes[wNode];
-            const dir1X = nB.x - nA.x;
-            const dir1Z = nB.z - nA.z;
-            const dir2X = nC.x - nB.x;
-            const dir2Z = nC.z - nB.z;
-            const cross = dir1X * dir2Z - dir1Z * dir2X;
-            if (cross < -200) {
-              // Right turn in (x,z) plane: check oncoming road opposite to incoming road
-              const oppNode = this.findOppositeApproachNode(vNode, uNode, wNode);
-              if (oppNode !== -1) {
-                const oncomingEdge = this.findDirectedEdge(oppNode, vNode);
-                if (oncomingEdge && edgeVehCount[oncomingEdge.id] > 0) {
-                  let scanOpp = edgeHead[oncomingEdge.id];
-                  while (scanOpp !== -1) {
-                    const oppVeh = this.vehicles[scanOpp];
-                    if (
-                      oppVeh.posOnEdgeM > oncomingEdge.lengthM - 28.0 &&
-                      oppVeh.speedMps > 1.5
-                    ) {
-                      mustStopAtLine = true;
-                      v.yieldingTurn = true;
-                      break;
-                    }
-                    scanOpp = vehNext[scanOpp];
+      if (!mustStopAtLine && distToStopLine >= -0.25 && distToStopLine < 16.0 && nextEdge) {
+        const wNode = nextEdge.target;
+        const maxCap = Math.max(2, ((nextEdge.lengthM - 22) / 10.5) * nextEdge.lanes);
+        if (edgeVehCount[nextEdge.id] >= maxCap) {
+          mustStopAtLine = true;
+        } else {
+          // Check if this is a right turn (crossing oncoming LHT stream)
+          const nA = this.nodes[uNode];
+          const nB = this.nodes[vNode];
+          const nC = this.nodes[wNode];
+          const dir1X = nB.x - nA.x;
+          const dir1Z = nB.z - nA.z;
+          const dir2X = nC.x - nB.x;
+          const dir2Z = nC.z - nB.z;
+          const cross = dir1X * dir2Z - dir1Z * dir2X;
+          if (cross < -200) {
+            const oppNode = this.findOppositeApproachNode(vNode, uNode, wNode);
+            if (oppNode !== -1) {
+              const oncomingEdge = this.findDirectedEdge(oppNode, vNode);
+              if (oncomingEdge && edgeVehCount[oncomingEdge.id] > 0) {
+                let scanOpp = edgeHead[oncomingEdge.id];
+                while (scanOpp !== -1) {
+                  const oppVeh = this.vehicles[scanOpp];
+                  if (oppVeh.posOnEdgeM > oncomingEdge.lengthM - 32.0 && oppVeh.speedMps > 1.0) {
+                    mustStopAtLine = true;
+                    v.yieldingTurn = true;
+                    break;
                   }
+                  scanOpp = vehNext[scanOpp];
                 }
               }
             }
@@ -1563,7 +1682,18 @@ export class SmartRouteEngine {
         bestGapM = distToStopLine;
         leaderSpeedMps = 0;
       }
-      if (bestGapM < 0.1) bestGapM = 0.1;
+
+      // If bestGapM is <= 0 (vehicle is already at or closer than minimum bumper gap), brake to a full stop immediately
+      if (bestGapM <= 0.25) {
+        v.headwayGapM = 0.2;
+        v.speedMps = 0;
+        v.accelMps2 = -v.comfDecelMps2;
+        v.braking = true;
+        v.stopped = true;
+        v.waitTimeS += dt;
+        continue;
+      }
+
       v.headwayGapM = Math.min(99.9, bestGapM);
 
       const v0 = Math.max(2.5, Math.min(v.desiredSpeedMps, edge.speedLimitMps) * this.rainFactor);
@@ -1584,21 +1714,24 @@ export class SmartRouteEngine {
       if (nextSpeed < 0) nextSpeed = 0;
       let ds = nextSpeed * dt;
 
-      // Hard physical stop-line lock: never cross stopLinePosM while signal is Red/Yellow or yielding
+      // Hard physical stop-line lock: never cross stopLinePosM while signal is Red/Yellow or box is occupied
       if (mustStopAtLine && v.posOnEdgeM <= stopLinePosM && v.posOnEdgeM + ds >= stopLinePosM - 0.15) {
         nextSpeed = 0;
         ds = Math.max(0, stopLinePosM - 0.15 - v.posOnEdgeM);
         accel = -b;
       }
-      if (ds >= bestGapM - 0.15) {
-        ds = Math.max(0, bestGapM - 0.15);
+      if (ds >= bestGapM - 0.2) {
+        ds = Math.max(0, bestGapM - 0.2);
         nextSpeed = ds / dt;
+      }
+
+      // If this vehicle is crossing the stop line into the intersection box, claim the intersection box for uNode
+      if (v.posOnEdgeM <= stopLinePosM && v.posOnEdgeM + ds > stopLinePosM) {
+        nodeBoxOwnerSrc[vNode] = uNode;
       }
 
       v.speedMps = nextSpeed;
       v.accelMps2 = accel;
-      // Inside the 22m intersection turn box (stopLinePosM..edge.lengthM), scale parameter progression by 0.5
-      // so the vehicle traverses the 22m Bezier curve at its exact physical speed without speeding up
       const paramScale = v.posOnEdgeM > stopLinePosM ? 0.5 : 1.0;
       v.posOnEdgeM += ds * paramScale;
       v.braking = accel < -0.45 || nextSpeed < 0.4;
@@ -1606,29 +1739,73 @@ export class SmartRouteEngine {
       if (v.stopped) v.waitTimeS += dt;
 
       // When vehicle finishes turning through the intersection box (posOnEdgeM >= edge.lengthM),
-      // advance to the next road segment at posOnEdgeM = STOP_LINE_SETBACK_M (matching P2 of the Bezier curve!)
-      if (v.posOnEdgeM >= edge.lengthM - 0.15) {
-        v.pathIndex++;
-        if (v.pathIndex + 1 >= v.path.length) {
+      // advance seamlessly onto nextEdge at posOnEdgeM = STOP_LINE_SETBACK_M (matching P2 of the Bezier curve!)
+      if (v.posOnEdgeM >= edge.lengthM - 0.12) {
+        if (v.pathIndex + 2 >= v.path.length) {
+          this.extendVehicleRoute(v);
+        }
+        const nextE =
+          v.pathIndex + 2 < v.path.length
+            ? this.findDirectedEdge(v.path[v.pathIndex + 1], v.path[v.pathIndex + 2])
+            : null;
+        if (nextE && !nextE.closed) {
+          v.pathIndex++;
+          v.currentEdge = nextE;
+          v.posOnEdgeM = Math.min(STOP_LINE_SETBACK_M, nextE.lengthM * 0.25);
+          v.laneIndex = v.laneIndex % nextE.lanes;
           this.completedTrips++;
           this.cumulativeCompletedWaitS += v.waitTimeS;
-          if (v.type === 4) {
-            v.active = false;
-          } else {
-            this.assignRandomTrip(v);
+          v.waitTimeS = 0;
+          if (v.pathIndex + 3 >= v.path.length) {
+            this.extendVehicleRoute(v);
           }
         } else {
-          const nextEdge = this.findDirectedEdge(v.path[v.pathIndex], v.path[v.pathIndex + 1]);
-          if (nextEdge && !nextEdge.closed) {
-            v.currentEdge = nextEdge;
-            v.posOnEdgeM = Math.min(STOP_LINE_SETBACK_M, nextEdge.lengthM * 0.25);
-            v.laneIndex = v.laneIndex % nextEdge.lanes;
-          } else {
-            this.assignRandomTrip(v);
+          // Current downstream road was closed/deleted -> re-extend route from vNode without teleporting!
+          v.path = [uNode, vNode];
+          v.pathIndex = 0;
+          if (this.extendVehicleRoute(v) && v.path.length >= 3) {
+            const altNextE = this.findDirectedEdge(v.path[1], v.path[2]);
+            if (altNextE) {
+              v.pathIndex = 1;
+              v.currentEdge = altNextE;
+              v.posOnEdgeM = Math.min(STOP_LINE_SETBACK_M, altNextE.lengthM * 0.25);
+              v.laneIndex = v.laneIndex % altNextE.lanes;
+            }
           }
         }
       }
     }
+
+    // 5. Post-Step Strict Bumper-to-Bumper Separation Pass per (Edge, Lane):
+    // Guarantees zero physical overlap between any two vehicles in the same lane
+    const laneBuckets = new Map<number, WorkerVehicle[]>();
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v.active || !v.currentEdge) continue;
+      const key = v.currentEdge.id * 8 + v.laneIndex;
+      let list = laneBuckets.get(key);
+      if (!list) {
+        list = [];
+        laneBuckets.set(key, list);
+      }
+      list.push(v);
+    }
+    laneBuckets.forEach((list) => {
+      if (list.length < 2) return;
+      // Sort descending by posOnEdgeM (frontmost leader first)
+      list.sort((a, b) => b.posOnEdgeM - a.posOnEdgeM || a.id - b.id);
+      for (let k = 1; k < list.length; k++) {
+        const leader = list[k - 1];
+        const follower = list[k];
+        const minCenterDist = (leader.lengthM + follower.lengthM) * 0.62 + 2.4;
+        if (follower.posOnEdgeM > leader.posOnEdgeM - minCenterDist) {
+          follower.posOnEdgeM = Math.max(0.5, leader.posOnEdgeM - minCenterDist);
+          follower.speedMps = Math.min(follower.speedMps, leader.speedMps);
+          follower.braking = true;
+          follower.stopped = follower.speedMps < 0.25;
+        }
+      }
+    });
 
     // Update live congestion-aware edge weights (BPR formula)
     for (let i = 0; i < E; i++) {

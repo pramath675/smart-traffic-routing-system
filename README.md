@@ -1,6 +1,8 @@
 # SmartRoute — Metropolitan Smart Traffic Routing System & 60 FPS 3D Simulation
 
-SmartRoute is a metropolitan-scale traffic routing system and interactive 3D simulation built for a **5,256-intersection** road network (Central Bengaluru OpenStreetMap dataset plus synthetic network generator). It combines a dependency-free **C17 core** (`/core`, compiled natively and to WebAssembly) with an off-main-thread **Web Worker** and an instanced **Three.js 3D WebGL viewport** running left-hand Intelligent Driver Model (IDM) vehicle kinematics, 3-lamp traffic signal controllers (Fixed-Time vs. Adaptive Gap-Out/Max-Out), and emergency green-corridor signal pre-emption.
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://dashboard.render.com/select-repo?type=static)
+
+SmartRoute is a metropolitan-scale traffic routing system and interactive 3D simulation built for a **5,256-intersection** road network (Central Bengaluru OpenStreetMap dataset plus focused 64-intersection CBD district). It combines a dependency-free **C17 core** (`/core`, compiled natively and to WebAssembly) with an off-main-thread **Web Worker** and an instanced **Three.js 3D WebGL viewport** running left-hand Intelligent Driver Model (IDM) vehicle kinematics, 3-lamp traffic signal controllers (Fixed-Time vs. Adaptive Gap-Out/Max-Out), and emergency green-corridor signal pre-emption.
 
 ---
 
